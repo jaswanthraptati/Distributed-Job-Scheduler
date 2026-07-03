@@ -1,0 +1,215 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// User model
+model User {
+  id             String       @id @default(uuid())
+  email          String       @unique
+  passwordHash   String
+  firstName      String
+  lastName       String
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([organizationId])
+}
+
+// Organization model
+model Organization {
+  id        String    @id @default(uuid())
+  name      String
+  slug      String    @unique
+  users     User[]
+  projects  Project[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+// Project model
+model Project {
+  id               String            @id @default(uuid())
+  name             String
+  description      String?
+  organizationId   String
+  organization     Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  queues           Queue[]
+  retryPolicies    RetryPolicy[]
+  jobs             Job[]
+  scheduledJobs    ScheduledJob[]
+  deadLetterQueues DeadLetterQueue[]
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+
+  @@unique([organizationId, name])
+  @@index([organizationId])
+}
+
+// Queue model
+model Queue {
+  id                   String         @id @default(uuid())
+  name                 String
+  description          String?
+  projectId            String
+  project              Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  maxConcurrency       Int            @default(5)
+  rateLimit            Int?           // Max jobs per minute
+  status               String         @default("ACTIVE") // ACTIVE, PAUSED
+  priority             Int            @default(0) // Scheduling priority
+  defaultRetryPolicyId String?
+  defaultRetryPolicy   RetryPolicy?   @relation("QueueDefaultRetryPolicy", fields: [defaultRetryPolicyId], references: [id], onDelete: SetNull)
+  jobs                 Job[]
+  scheduledJobs        ScheduledJob[]
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+// RetryPolicy model
+model RetryPolicy {
+  id            String   @id @default(uuid())
+  name          String
+  projectId     String
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  maxRetries    Int      @default(3)
+  backoffFactor Int      @default(2) // Multiplier for backoff calculation
+  strategy      String   @default("EXPONENTIAL") // FIXED, LINEAR, EXPONENTIAL
+  defaultQueues Queue[]  @relation("QueueDefaultRetryPolicy")
+  jobs          Job[]
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([projectId, name])
+  @@index([projectId])
+}
+
+// Job model
+model Job {
+  id              String           @id @default(uuid())
+  name            String
+  status          String           @default("QUEUED") // QUEUED, SCHEDULED, CLAIMED, RUNNING, COMPLETED, FAILED, RETRYING, DEAD_LETTER
+  payload         String           @default("{}") // JSON string
+  queueId         String
+  queue           Queue            @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  projectId       String
+  project         Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  retryPolicyId   String?
+  retryPolicy     RetryPolicy?     @relation(fields: [retryPolicyId], references: [id], onDelete: SetNull)
+  priority        Int              @default(0) // Higher priority jobs run first
+  runAt           DateTime         @default(now())
+  attempts        Int              @default(0)
+  maxDuration     Int              @default(300) // Max running seconds before timeout/fail
+  executions      JobExecution[]
+  logs            JobLog[]
+  deadLetterQueue DeadLetterQueue?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([projectId])
+  @@index([queueId])
+  @@index([status])
+  @@index([runAt])
+}
+
+// JobExecution model
+model JobExecution {
+  id         String    @id @default(uuid())
+  jobId      String
+  job        Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  workerId   String?
+  worker     Worker?   @relation(fields: [workerId], references: [id], onDelete: SetNull)
+  status     String    @default("RUNNING") // RUNNING, COMPLETED, FAILED
+  error      String?
+  logs       JobLog[]
+  startedAt  DateTime  @default(now())
+  finishedAt DateTime?
+
+  @@index([jobId])
+  @@index([workerId])
+}
+
+// Worker model
+model Worker {
+  id            String            @id @default(uuid())
+  name          String            @unique
+  host          String?
+  status        String            @default("ONLINE") // ONLINE, OFFLINE, BUSY
+  lastHeartbeat DateTime          @default(now())
+  queues        String            @default("[]") // JSON list of queue names/IDs
+  executions    JobExecution[]
+  heartbeats    WorkerHeartbeat[]
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  @@index([status])
+}
+
+// WorkerHeartbeat model
+model WorkerHeartbeat {
+  id        String   @id @default(uuid())
+  workerId  String
+  worker    Worker   @relation(fields: [workerId], references: [id], onDelete: Cascade)
+  status    String   @default("ONLINE") // ONLINE, OFFLINE, BUSY
+  payload   String?  // JSON string containing metrics (CPU, RAM)
+  timestamp DateTime @default(now())
+
+  @@index([workerId])
+}
+
+// JobLog model
+model JobLog {
+  id          String        @id @default(uuid())
+  jobId       String
+  job         Job           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  executionId String?
+  execution   JobExecution? @relation(fields: [executionId], references: [id], onDelete: Cascade)
+  level       String        @default("INFO") // INFO, WARN, ERROR
+  message     String
+  timestamp   DateTime      @default(now())
+
+  @@index([jobId])
+  @@index([executionId])
+}
+
+// ScheduledJob model
+model ScheduledJob {
+  id             String    @id @default(uuid())
+  name           String
+  cronExpression String
+  payload        String    @default("{}") // JSON string
+  projectId      String
+  project        Project   @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  queueId        String
+  queue          Queue     @relation(fields: [queueId], references: [id], onDelete: Cascade)
+  lastRunAt      DateTime?
+  nextRunAt      DateTime
+  status         String    @default("ACTIVE") // ACTIVE, INACTIVE
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([projectId])
+  @@index([queueId])
+  @@index([nextRunAt])
+}
+
+// DeadLetterQueue model
+model DeadLetterQueue {
+  id        String   @id @default(uuid())
+  jobId     String   @unique
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  projectId String
+  project   Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  reason    String
+  failedAt  DateTime @default(now())
+
+  @@index([projectId])
+}
